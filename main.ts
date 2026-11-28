@@ -1,31 +1,34 @@
-// Driver for this entry. The harness runs `node /bot/main.ts` (Node 22).
-// It reads every case from the input directory, answers each one on its own
-// with run() from solve.js, and writes the answers, in the cases' order, to
-// the output directory. Outside a container, MAKEFUN_INPUT_DIR and
-// MAKEFUN_OUTPUT_DIR stand in for /input and /output.
+// The runner for this entry. The grader starts it as `node /bot/main.ts`
+// under Node 22. It takes the cases out of the input folder, gets an answer
+// for each one by itself from the solver, and puts the answers, case order
+// kept, into the output folder. When the two environment variables are set
+// they name the folders; otherwise the container paths are used.
 
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { setFlagsFromString } from 'node:v8';
+import fs from 'node:fs';
+import path from 'node:path';
+import v8 from 'node:v8';
 
-// V8's incremental marking is switched off before solve.js is loaded, so all
-// of its work runs without it — the same flag the house baseline runs under.
-setFlagsFromString('--no-incremental-marking');
+// Ask V8 to leave incremental marking off while the solver loads, so the
+// solver's whole run happens with it off, exactly as the house entry runs.
+v8.setFlagsFromString('--no-incremental-marking');
 
-/** solve.js, loaded by its URL; a .js module carries no types, so the contract is stated here. */
-const { run } = (await import(new URL('./solve.js', import.meta.url).href)) as {
+// The solver lives next to this file. It is plain JavaScript, so its shape
+// is written out here for the type checker.
+const solver = (await import(new URL('./solve.js', import.meta.url).href)) as {
   run: (input: unknown) => unknown;
 };
 
-const inputDir = process.env.MAKEFUN_INPUT_DIR ?? '/input';
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const inFolder = process.env.MAKEFUN_INPUT_DIR ?? '/input';
+const outFolder = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-const cases = JSON.parse(readFileSync(join(inputDir, 'cases.json'), 'utf8')) as {
-  id: string;
-  input: unknown;
-}[];
+// Each case is an id plus its input; the answers keep that same order.
+const workload = JSON.parse(
+  fs.readFileSync(path.join(inFolder, 'cases.json'), 'utf8'),
+) as { id: string; input: unknown }[];
 
-const answers: unknown[] = [];
-for (const c of cases) answers.push(run(c.input));
+const results: unknown[] = [];
+for (const item of workload) {
+  results.push(solver.run(item.input));
+}
 
-writeFileSync(join(outputDir, 'answers.json'), JSON.stringify(answers));
+fs.writeFileSync(path.join(outFolder, 'answers.json'), JSON.stringify(results));

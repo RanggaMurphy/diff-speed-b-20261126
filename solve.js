@@ -31,13 +31,14 @@ let VBUF = new Int32Array((8192 + 1) * (8192 + 1));
 
 /** Split a text into its lines, each keeping its '\n' except a last bare line. */
 function tokenize(text) {
-  const parts = text.split('\n');
-  const lines = new Array(parts.length);
-  const last = parts.length - 1;
-  for (let i = 0; i < last; i++) lines[i] = parts[i] + '\n';
-  if (parts[last] !== '') lines[last] = parts[last];
-  else lines.length = last;
-  return lines;
+  const chunks = text.split('\n');
+  const total = chunks.length;
+  const out = new Array(total);
+  const tail = total - 1;
+  for (let j = 0; j < tail; j++) out[j] = chunks[j] + '\n';
+  if (chunks[tail] !== '') out[tail] = chunks[tail];
+  else out.length = tail;
+  return out;
 }
 
 /**
@@ -196,49 +197,54 @@ function written(op, line) {
 
 /**
  * Render the patch for the full texts from the runs. The runs cover the whole
- * texts (prefix keep, middle script, suffix keep). Change runs are grouped
- * into hunks when at most 2*CONTEXT kept lines separate them.
+ * texts (prefix keep, middle script, suffix keep). Change spans are grouped
+ * into blocks when at most 2*CONTEXT kept lines separate them.
  */
 function renderPatch(aStr, bStr, runs) {
-  const n = aStr.length, m = bStr.length;
-  // Change runs: stretches of deletions and insertions between kept lines.
-  const changes = [];
-  let o = 0, p = 0, deleted = 0, inserted = 0;
+  const oldCount = aStr.length, newCount = bStr.length;
+  // Change spans: stretches of deletions and insertions between kept lines.
+  const spans = [];
+  let oldPos = 0, newPos = 0, removed = 0, added = 0;
   for (const [kind, count] of runs) {
-    if (kind === KEEP) { o += count; p += count; continue; }
-    let c = changes[changes.length - 1];
-    if (c === undefined || c.o + c.dels !== o || c.p + c.ins !== p) {
-      c = { o, p, dels: 0, ins: 0 };
-      changes.push(c);
+    if (kind === KEEP) { oldPos += count; newPos += count; continue; }
+    let span = spans[spans.length - 1];
+    const adjacent = span !== undefined
+      && span.oldAt + span.removed === oldPos
+      && span.newAt + span.added === newPos;
+    if (!adjacent) {
+      span = { oldAt: oldPos, newAt: newPos, removed: 0, added: 0 };
+      spans.push(span);
     }
-    if (kind === DEL) { c.dels += count; o += count; deleted += count; }
-    else { c.ins += count; p += count; inserted += count; }
+    if (kind === DEL) { span.removed += count; oldPos += count; removed += count; }
+    else { span.added += count; newPos += count; added += count; }
   }
-  // Hunks: change runs at most 2*CONTEXT kept lines apart share one.
-  const hunks = [];
-  for (const c of changes) {
-    const h = hunks[hunks.length - 1];
-    const prev = h !== undefined ? h[h.length - 1] : undefined;
-    if (prev !== undefined && c.o - (prev.o + prev.dels) <= 2 * CONTEXT) h.push(c);
-    else hunks.push([c]);
+  // Blocks: change spans at most 2*CONTEXT kept lines apart share one.
+  const blocks = [];
+  for (const span of spans) {
+    const block = blocks[blocks.length - 1];
+    const prevSpan = block !== undefined ? block[block.length - 1] : undefined;
+    const near = prevSpan !== undefined
+      && span.oldAt - (prevSpan.oldAt + prevSpan.removed) <= 2 * CONTEXT;
+    if (near) block.push(span);
+    else blocks.push([span]);
   }
-  const out = [`${FORMAT} old=${n} new=${m} hunks=${hunks.length} deleted=${deleted} inserted=${inserted}\n`];
-  for (const h of hunks) {
-    const first = h[0], last = h[h.length - 1];
-    const oldStart = Math.max(0, first.o - CONTEXT);
-    const newStart = first.p - (first.o - oldStart);
-    const after = Math.min(CONTEXT, n - (last.o + last.dels));
-    const oldEnd = last.o + last.dels + after;
-    const newEnd = last.p + last.ins + after;
-    out.push(`@ ${oldStart + 1} ${oldEnd - oldStart} ${newStart + 1} ${newEnd - newStart}\n`);
-    let at = oldStart;
-    for (const c of h) {
-      for (; at < c.o; at++) out.push(written('=', aStr[at]));
-      for (let i = 0; i < c.dels; i++) out.push(written('-', aStr[c.o + i]));
-      for (let i = 0; i < c.ins; i++) out.push(written('+', bStr[c.p + i]));
-      at = c.o + c.dels;
+  const out = [`${FORMAT} old=${oldCount} new=${newCount} hunks=${blocks.length} deleted=${removed} inserted=${added}\n`];
+  for (const block of blocks) {
+    const head = block[0], tailSpan = block[block.length - 1];
+    const oStart = Math.max(0, head.oldAt - CONTEXT);
+    const nStart = head.newAt - (head.oldAt - oStart);
+    const tailKeep = Math.min(CONTEXT, oldCount - (tailSpan.oldAt + tailSpan.removed));
+    const oEnd = tailSpan.oldAt + tailSpan.removed + tailKeep;
+    const nEnd = tailSpan.newAt + tailSpan.added + tailKeep;
+    out.push(`@ ${oStart + 1} ${oEnd - oStart} ${nStart + 1} ${nEnd - nStart}\n`);
+    let pos = oStart;
+    for (const span of block) {
+      for (; pos < span.oldAt; pos++) out.push(written('=', aStr[pos]));
+      for (let j = 0; j < span.removed; j++) out.push(written('-', aStr[span.oldAt + j]));
+      for (let j = 0; j < span.added; j++) out.push(written('+', bStr[span.newAt + j]));
+      pos = span.oldAt + span.removed;
     }
-    for (; at < oldEnd; at++) out.push(written('=', aStr[at]));
+    for (; pos < oEnd; pos++) out.push(written('=', aStr[pos]));
   }
   return out.join('');
 }
@@ -246,15 +252,16 @@ function renderPatch(aStr, bStr, runs) {
 /** makefun-diff 1.0.0's answer for one case's input. */
 export function run(input) {
   const { aStr, bStr, aId, bId } = intern(input.old, input.new);
-  const n = aStr.length, m = bStr.length;
-  let p = 0;
-  while (p < n && p < m && aId[p] === bId[p]) p++;
-  let s = 0;
-  while (s < n - p && s < m - p && aId[n - 1 - s] === bId[m - 1 - s]) s++;
-  const mid = myersRuns(aId.subarray(p, n - s), bId.subarray(p, m - s));
-  const runs = [];
-  if (p > 0) runs.push([KEEP, p]);
-  for (const r of mid) runs.push(r);
-  if (s > 0) runs.push([KEEP, s]);
-  return renderPatch(aStr, bStr, runs);
+  const oldLen = aStr.length, newLen = bStr.length;
+  let head = 0;
+  while (head < oldLen && head < newLen && aId[head] === bId[head]) head++;
+  let tail = 0;
+  while (tail < oldLen - head && tail < newLen - head
+    && aId[oldLen - 1 - tail] === bId[newLen - 1 - tail]) tail++;
+  const core = myersRuns(aId.subarray(head, oldLen - tail), bId.subarray(head, newLen - tail));
+  const script = [];
+  if (head > 0) script.push([KEEP, head]);
+  for (const step of core) script.push(step);
+  if (tail > 0) script.push([KEEP, tail]);
+  return renderPatch(aStr, bStr, script);
 }
