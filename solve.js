@@ -191,7 +191,7 @@ const FORMAT = 'makefun-diff/1';
 const CONTEXT = 3;
 
 /** One line as the patch writes it: its op, the line, and '%' when it had no newline. */
-function written(op, line) {
+function emitLine(op, line) {
   return line.endsWith('\n') ? op + line : op + line + '\n%\n';
 }
 
@@ -228,7 +228,7 @@ function renderPatch(aStr, bStr, runs) {
     if (near) block.push(span);
     else blocks.push([span]);
   }
-  const out = [`${FORMAT} old=${oldCount} new=${newCount} hunks=${blocks.length} deleted=${removed} inserted=${added}\n`];
+  const pieces = [`${FORMAT} old=${oldCount} new=${newCount} hunks=${blocks.length} deleted=${removed} inserted=${added}\n`];
   for (const block of blocks) {
     const head = block[0], tailSpan = block[block.length - 1];
     const oStart = Math.max(0, head.oldAt - CONTEXT);
@@ -236,21 +236,21 @@ function renderPatch(aStr, bStr, runs) {
     const tailKeep = Math.min(CONTEXT, oldCount - (tailSpan.oldAt + tailSpan.removed));
     const oEnd = tailSpan.oldAt + tailSpan.removed + tailKeep;
     const nEnd = tailSpan.newAt + tailSpan.added + tailKeep;
-    out.push(`@ ${oStart + 1} ${oEnd - oStart} ${nStart + 1} ${nEnd - nStart}\n`);
+    pieces.push(`@ ${oStart + 1} ${oEnd - oStart} ${nStart + 1} ${nEnd - nStart}\n`);
     let pos = oStart;
     for (const span of block) {
-      for (; pos < span.oldAt; pos++) out.push(written('=', aStr[pos]));
-      for (let j = 0; j < span.removed; j++) out.push(written('-', aStr[span.oldAt + j]));
-      for (let j = 0; j < span.added; j++) out.push(written('+', bStr[span.newAt + j]));
+      for (; pos < span.oldAt; pos++) pieces.push(emitLine('=', aStr[pos]));
+      for (let j = 0; j < span.removed; j++) pieces.push(emitLine('-', aStr[span.oldAt + j]));
+      for (let j = 0; j < span.added; j++) pieces.push(emitLine('+', bStr[span.newAt + j]));
       pos = span.oldAt + span.removed;
     }
-    for (; pos < oEnd; pos++) out.push(written('=', aStr[pos]));
+    for (; pos < oEnd; pos++) pieces.push(emitLine('=', aStr[pos]));
   }
-  return out.join('');
+  return pieces.join('');
 }
 
-/** makefun-diff 1.0.0's answer for one case's input. */
-export function run(input) {
+/** The answer this entry gives for a single case. */
+export const run = (input) => {
   const { aStr, bStr, aId, bId } = intern(input.old, input.new);
   const oldLen = aStr.length, newLen = bStr.length;
   let head = 0;
